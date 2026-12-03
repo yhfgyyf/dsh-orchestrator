@@ -11,19 +11,25 @@ window.__ModuleLoader__.load({ id: 'dsh-orchestrator', factory(require) {
     advisor: ['Advisor', '咨询', IconUsersOutlineRegular],
   };
 
+  function toolSummary(tool) {
+    const nested = Array.from(tool.nested || [], ([name, count]) => count > 1 ? name + ' × ' + count : name);
+    return [tool.name, nested.join('、'), tool.errors && tool.errors + ' 次子调用报错', tool.status, tool.description].filter(Boolean).join(' · ');
+  }
+
   function describe(row) {
     const status = row.event === 'start' ? '进行中' : row.event === 'interrupted' || row.reason === 'aborted' ? '已中断'
-      : row.reason === 'tool-calls' ? '请求工具' : row.reason === 'stop' ? '完成' : (row.failureCode || row.reason || '结束');
+      : row.reason === 'tool-calls' ? (row.tools?.map(toolSummary).join('；') || '工具请求') : row.reason === 'stop' ? '完成' : (row.failureCode || row.reason || '结束');
     const action = row.role === 'executor' && row.handoff === 'advisor' ? '继续执行' : roleCopy[row.role][1];
     return [roleCopy[row.role][0] + ' ' + action, row.model, row.reasoningEffort, status].filter(Boolean).join(' · ');
   }
 
   function details(row) {
     const body = row.text ?? (row.role === 'planner' ? row.plan : row.role === 'advisor' ? row.advice : undefined);
-    return [row.question && '咨询问题 · ' + row.question, body,
+    return [...(row.tools || []).map(t => [toolSummary(t), t.preview].filter(Boolean).join('\n')), row.question && '咨询问题 · ' + row.question, body,
       [row.provider && row.provider + ' / ' + row.model, row.reasoningEffort,
         Number.isFinite(row.elapsedMs) && (row.elapsedMs / 1000).toFixed(1) + ' s',
-        row.usage?.totalTokens && row.usage.totalTokens + ' tokens'].filter(Boolean).join(' · '), row.callId && 'Call ID · ' + row.callId,
+        row.usage?.totalTokens && '总计 ' + row.usage.totalTokens + ' tokens',
+        Number.isFinite(row.usage?.outputTokens) && '输出 ' + row.usage.outputTokens + ' tokens'].filter(Boolean).join(' · '), row.callId && 'Call ID · ' + row.callId,
     ].filter(Boolean).join('\n\n');
   }
 
@@ -46,6 +52,7 @@ window.__ModuleLoader__.load({ id: 'dsh-orchestrator', factory(require) {
         const closed = location.turn?.end && ctx.state.event === 'start';
         const row = closed ? { ...ctx.state, event: 'interrupted' } : ctx.state;
         const base = { key: ctx.key, kind, id: ctx.id, target, anchorSeq: event.seq, location };
+        if (target === 'chat' && row.role === 'executor' && !row.handoff && row.reason === 'tool-calls') return null;
         if (target === 'chat') return { ...base, visibility: 'visible', data: row };
         const title = describe(row);
         return { ...base, data: { kind: 'node', node: {
@@ -57,7 +64,7 @@ window.__ModuleLoader__.load({ id: 'dsh-orchestrator', factory(require) {
     };
   }
 
-  function RoleActivity({ node }) {
+  function RoleActivity({ node, inspectCall }) {
     const row = node.data;
     const [open, setOpen] = React.useState(false);
     const body = details(row);
@@ -65,7 +72,9 @@ window.__ModuleLoader__.load({ id: 'dsh-orchestrator', factory(require) {
       h(DisclosureRow, { title: describe(row), open, running: row.event === 'start', expandable: !!body,
         expandOnRowClick: true, onToggle: () => setOpen(!open), icon: h(roleCopy[row.role][2], { size: 14 }) },
       open && h('div', { style: { padding: '4px 0 8px 22px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
-        fontSize: 'var(--dsh-content-font-size-secondary, 13px)', color: 'var(--dsw-alias-label-secondary)' } }, body)));
+        fontSize: 'var(--dsh-content-font-size-secondary, 13px)', color: 'var(--dsw-alias-label-secondary)' } }, body,
+        inspectCall && row.tools?.map(t => t.id && h('div', { key: t.id },
+          h(Button, { size: 'small', onClick: () => inspectCall(t.id) }, '查看 ' + t.name + ' 调用详情'))))));
   }
 
   const runDefinition = {
@@ -85,7 +94,77 @@ window.__ModuleLoader__.load({ id: 'dsh-orchestrator', factory(require) {
     },
   };
 
-  function RunTrace({ node }) {
+  // Previous plugin versions stored only the finish reason. Link native events
+  // within the same step, then follow tool IDs for parallel results and subcalls.
+  function enrichCalls(calls, entries) {
+    const ids = new Set(calls.map(c => c.callId).filter(Boolean));
+    const byCall = new Map(), tools = new Map();
+    let current;
+    for (const { event: { type, data } } of entries) {
+      if (type === recordType && data.role === 'executor') {
+        current = data.runId === calls[0].runId && ids.has(data.callId) && data.reason === 'tool-calls' ? data.callId : undefined;
+      } else if (type === 'step/end' || type === 'step/start' || type === 'turn/end' || type === 'turn/start') current = undefined;
+      else if (current && type === 'tool/call') {
+        let args;
+        try { args = typeof data.arguments === 'string' ? JSON.parse(data.arguments) : data.arguments; } catch { /* incomplete arguments */ }
+        const description = typeof args?.description === 'string' ? args.description.trim().slice(0, 160) : '';
+        const tool = { id: data.callId, name: data.name, description, nested: new Map(), errors: 0 };
+        if (!byCall.has(current)) byCall.set(current, []);
+        byCall.get(current).push(tool);
+        tools.set(tool.id, tool);
+      } else if (type === 'tool/ptc-dispatch') {
+        const tool = tools.get(data.rootCallId);
+        if (!tool) continue;
+        tool.nested.set(data.name, (tool.nested.get(data.name) || 0) + 1);
+        if (data.isError) tool.errors++;
+      } else if (type === 'tool/result') {
+        const tool = tools.get(data.message.toolCallId);
+        if (tool) {
+          tool.status = data.message.isError ? '工具报错' : '已返回';
+          const text = data.message.content?.find?.(part => part.type === 'text')?.text;
+          if (text) tool.preview = text.length > 400 ? text.slice(0, 400) + '…' : text;
+        }
+      }
+    }
+    return calls.map(c => byCall.has(c.callId) ? { ...c, tools: byCall.get(c.callId) } : c);
+  }
+
+  function groupCalls(calls) {
+    const groups = [];
+    const request = c => c?.role === 'executor' && c.reason === 'tool-calls';
+    for (const call of calls) {
+      const prev = groups.at(-1);
+      if (request(call) && request(prev?.[0]) && prev[0].model === call.model && prev[0].reasoningEffort === call.reasoningEffort) prev.push(call);
+      else groups.push([call]);
+    }
+    return groups;
+  }
+
+  function CallGroup({ calls, inspectCall }) {
+    const [open, setOpen] = React.useState(false);
+    const first = calls[0];
+    const items = () => calls.map((call, i) => h(RoleActivity, { key: call.callId || i, node: { data: call }, inspectCall }));
+    if (calls.length === 1) return items();
+    const errors = calls.flatMap(c => c.tools || []).reduce((n, t) => n + (t.errors || 0) + Number(t.status === '工具报错'), 0);
+    return h(DisclosureRow, { title: ['Executor 执行', first.model, first.reasoningEffort, calls.length + ' 次工具请求',
+      errors && errors + ' 次报错'].filter(Boolean).join(' · '), open, expandable: true, expandOnRowClick: true,
+      icon: h(IconPlayOutlineRegular, { size: 14 }), onToggle: () => setOpen(!open) },
+    open && h('div', { style: { paddingInlineStart: 22 } }, items()));
+  }
+
+  function TraceCalls({ calls, closed, source, inspectCall }) {
+    const subscribe = React.useCallback(fn => source?.subscribe(() => {
+      const change = source.getSnapshot().change;
+      if (change?.kind !== 'append' || change.entries.some(e => e.event.type.startsWith('tool/'))) fn();
+    }) || (() => {}), [source]);
+    const snapshot = React.useSyncExternalStore(subscribe, () => source?.getSnapshot());
+    const rows = React.useMemo(() => enrichCalls(calls, snapshot?.entries || []), [calls, snapshot]);
+    return h('div', { style: { paddingInlineStart: 22 } }, groupCalls(rows).map((group, i) =>
+      h(CallGroup, { key: group[0].callId || i, inspectCall,
+        calls: group.map(c => closed && c.event === 'start' ? { ...c, event: 'interrupted' } : c) })));
+  }
+
+  function RunTrace({ node, getSource, inspectCall }) {
     const [open, setOpen] = React.useState(false);
     const { calls, closed } = node.data;
     const last = calls[calls.length - 1];
@@ -96,8 +175,7 @@ window.__ModuleLoader__.load({ id: 'dsh-orchestrator', factory(require) {
         open, expandable: true, expandOnRowClick: true, onToggle: () => setOpen(!open),
         running: !closed && last.event === 'start', keepContentWhenOpen: true,
         collapsedContent: h('span', { style: { marginInlineStart: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, summary.join(' → ')),
-      }, open && h('div', { style: { paddingInlineStart: 22 } }, calls.map((call, i) =>
-        h(RoleActivity, { key: call.callId || i, node: { data: closed && call.event === 'start' ? { ...call, event: 'interrupted' } : call } })))));
+      }, open && h(TraceCalls, { calls, closed, source: getSource(), inspectCall })));
   }
 
   function EffortMenu({ role, route, selected, disabled, onSelect }) {
@@ -195,7 +273,7 @@ window.__ModuleLoader__.load({ id: 'dsh-orchestrator', factory(require) {
   }
 
   return {
-    inject: ['slots', 'configForms', 'remote', 'remote.session', 'uiConversation'],
+    inject: ['sessions', 'slots', 'configForms', 'remote', 'remote.session', 'uiConversation'],
     apply(ctx) {
       for (const target of ['chat', 'trajectory']) ctx.uiConversation.events.register(roleDefinition(target));
       ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
@@ -204,6 +282,7 @@ window.__ModuleLoader__.load({ id: 'dsh-orchestrator', factory(require) {
       ctx.uiConversation.events.register(runDefinition);
       ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
         name: 'conversation.chat.node', key: 'orchestrator-run',
+        inject: sessionId => ({ getSource: () => ctx.sessions.binding(sessionId)?.eventSource }),
       }, RunTrace));
       const settings = ctx.configForms.get('orchestrator');
       const controls = {

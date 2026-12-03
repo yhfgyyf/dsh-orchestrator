@@ -36,6 +36,7 @@ test('repeat consultations see new evidence and use independent role effort; nat
   const f = fixture([['stop','P'], ['tool-calls',''], ['stop','advice 1'], ['stop','advice 2'], ['stop','done']],
     { planner:{...kimi,reasoningEffort:'low'}, executor:{...deepseek,reasoningEffort:'high'},advisor:{...kimi,reasoningEffort:'medium'} });
   const first = await f.once();
+  assert.deepEqual(f.trace.find(e => e.reason === 'tool-calls').tools, [{ id: 'c', name: 'read' }]);
   const next = { ...opts, messages: [...opts.messages, { role:'assistant', source:{kind:'model',provider,model,replayState:first.at(-1).replayState},content:[first[1].block] },
     {role:'tool',toolCallId:'c',content:[{type:'text',text:'file data'}]}] };
   assert.equal(await f.ask('which approach?',next.messages),'advice 1');

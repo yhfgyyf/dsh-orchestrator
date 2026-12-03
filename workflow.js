@@ -72,11 +72,16 @@ async function* call(llm, run, write, role, request, result, detail = {}) {
   request.signal?.throwIfAborted();
   write({ ...meta, event: 'start' });
   try {
-    const text = [];
+    const text = [], tools = [];
     for await (const chunk of llm.stream({ ...request, ...route })) {
       request.signal?.throwIfAborted();
       if (chunk.type === 'usage') { result.usage = chunk.usage; continue; }
       if (chunk.type === 'block-end' && chunk.block.type === 'text' && role !== 'executor') text.push(chunk.block.text);
+      if (role === 'executor' && chunk.type === 'block-end' && chunk.block.type === 'tool-call') {
+        const { id, name } = chunk.block;
+        // Keep raw arguments and tool results in the native session only.
+        tools.push({ id, name });
+      }
       if (chunk.type === 'finish') {
         result.finish = chunk;
         result.text = text.join('\n').trim();
@@ -84,7 +89,7 @@ async function* call(llm, run, write, role, request, result, detail = {}) {
         write({ ...meta, event: 'finish', reason: chunk.reason.kind, elapsedMs: Date.now() - start,
           usage: result.usage, adapterModel: native?.responseModel ?? native?.model,
           responseId: native?.responseId, failureCode: chunk.reason.failure?.code,
-          ...(result.text && { text: result.text }) });
+          ...(tools.length && { tools }), ...(result.text && { text: result.text }) });
         ended = true;
         return;
       }

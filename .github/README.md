@@ -7,7 +7,7 @@ DSH 的多模型调度插件。每轮任务先由 **Planner** 制定计划，再
 1. 从 [Releases](https://github.com/yhfgyyf/dsh-orchestrator/releases/latest) 下载 `.tgz`。桌面端解压后，在「插件 → 添加插件」中输入 `package` 目录的绝对路径。命令行用户可在下载目录运行以下命令，将 `web` 换成自己的 profile 名称。
 
    ```sh
-   dsh plugin --profile web add ./dsh-orchestrator-0.2.2.tgz
+   dsh plugin --profile web add ./dsh-orchestrator-0.2.4.tgz
    ```
 
 2. 打开「插件 → Orchestrator → 角色模型」，为三个角色分别选择模型和推理强度。
