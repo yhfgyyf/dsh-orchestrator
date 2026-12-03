@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Orchestrator",
+    "description": "由 Planner 制定计划，Executor 执行并可在关键决策时咨询 Advisor。"
+  }
+}

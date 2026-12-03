@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Orchestrator",
+    "description": "The planner makes a plan, the executor carries it out and consults the advisor at decision points."
+  }
+}

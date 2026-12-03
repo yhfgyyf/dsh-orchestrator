@@ -1,0 +1,7 @@
+- insert:
+    - id: orchestrator
+      name: dsh-orchestrator
+      config:
+        planner: { provider: kimi-coding, model: k3.1-pro }
+        executor: { provider: deepseek-official, model: deepseek-flash }
+        advisor: { provider: kimi-coding, model: k3.1-pro }
