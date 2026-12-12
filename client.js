@@ -273,7 +273,7 @@ window.__ModuleLoader__.load({ id: 'dsh-orchestrator', factory(require) {
   }
 
   return {
-    inject: ['sessions', 'slots', 'configForms', 'remote', 'remote.session', 'uiConversation'],
+    inject: ['sessions', 'slots', 'configForms', 'remote', 'remote.models', 'uiConversation'],
     apply(ctx) {
       for (const target of ['chat', 'trajectory']) ctx.uiConversation.events.register(roleDefinition(target));
       ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
@@ -288,9 +288,11 @@ window.__ModuleLoader__.load({ id: 'dsh-orchestrator', factory(require) {
       const controls = {
         hooks: { roleSettings: settings },
         async loadGroups() {
-          const result = await ctx.remote.session.modelCatalog();
+          const result = await ctx.remote.models.catalog();
           if (!result.ok) throw new Error(result.error.message);
-          return result.value.groups.filter(group => group.id !== 'dsh-orchestrator' && group.models.length);
+          const groups = result.value.groups.filter(group => group.id !== 'dsh-orchestrator' && group.models.length);
+          if (!groups.length) throw new Error('没有可用的模型。请先在「设置 → 模型」中配置模型，再重试。');
+          return groups;
         },
         setRole: (role, route) => settings.set(role, route),
       };
